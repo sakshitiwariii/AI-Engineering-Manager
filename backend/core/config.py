@@ -65,8 +65,14 @@ class Settings(BaseSettings):
     @property
     def async_db_url(self) -> str:
         url = self.DATABASE_URL
-        if url.startswith("postgresql://"):
-            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        
+        # AsyncPG requires ssl=require instead of sslmode=require
+        if "sslmode=require" in url:
+            url = url.replace("sslmode=require", "ssl=require")
         return url
 
 
