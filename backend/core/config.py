@@ -23,8 +23,16 @@ class Settings(BaseSettings):
     CORS_ORIGINS: Union[List[str], str] = ["http://localhost:3000"]
 
     # Storage
-    UPLOAD_DIR: str = "C:/ai_engineering_manager/uploads"
-    REPO_DIR: str = "C:/ai_engineering_manager/repos"
+    UPLOAD_DIR: str = (
+        "C:/ai_engineering_manager/uploads"
+        if Path("C:/").exists() and not Path("/tmp").exists()
+        else "/tmp/ai_engineering_manager/uploads"
+    )
+    REPO_DIR: str = (
+        "C:/ai_engineering_manager/repos"
+        if Path("C:/").exists() and not Path("/tmp").exists()
+        else "/tmp/ai_engineering_manager/repos"
+    )
     MAX_UPLOAD_SIZE_MB: int = 100
 
     # LLM (Gemini via OpenAI-compatible endpoint)

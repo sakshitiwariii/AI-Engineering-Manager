@@ -29,16 +29,25 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure upload and repo directories exist
-    Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
-    Path(settings.REPO_DIR).mkdir(parents=True, exist_ok=True)
+    try:
+        Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+        Path(settings.REPO_DIR).mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        logger.warning(f"Could not create storage directories: {e}")
 
-    # Initialize tables if needed
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Initialize tables if database is reachable
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    except Exception as e:
+        logger.warning(f"Database initialization warning: {e}")
 
     logger.info("FastAPI application started successfully")
     yield
-    await engine.dispose()
+    try:
+        await engine.dispose()
+    except Exception:
+        pass
     logger.info("FastAPI application shut down")
 
 
