@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import git
-from django.conf import settings
+from core.config import settings
 from git.exc import GitCommandError
 
 from api.exceptions import AppValidationError

@@ -1,7 +1,7 @@
 from pathlib import Path
 from uuid import UUID
 
-from django.conf import settings
+from core.config import settings
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet

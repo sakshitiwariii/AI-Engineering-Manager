@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from asgiref.sync import sync_to_async
+from sqlalchemy import select
 
 from agents.implementations import (
     ArchitectureAgent,
@@ -20,23 +20,21 @@ from agents.implementations import (
     TestingAgent,
 )
 from api.exceptions import AnalysisError, NotFoundError
-from api.models import AgentOutput, AnalysisResult, AnalysisStatusChoices
+from core.database import async_session_factory
+from models.entities import AgentOutput, AnalysisResult, AnalysisStatus
 from tools.static_analysis import StaticAnalysisRunner
 
 logger = logging.getLogger(__name__)
 
 
-# ORM Sync helpers
-@sync_to_async
-def get_analysis_by_id(analysis_id: UUID) -> AnalysisResult | None:
-    try:
-        return AnalysisResult.objects.get(id=analysis_id)
-    except AnalysisResult.DoesNotExist:
-        return None
+# Database Async Helpers
+async def get_analysis_by_id(analysis_id: UUID) -> AnalysisResult | None:
+    async with async_session_factory() as db:
+        result = await db.execute(select(AnalysisResult).where(AnalysisResult.id == analysis_id))
+        return result.scalar_one_or_none()
 
 
-@sync_to_async
-def update_analysis_status(
+async def update_analysis_status(
     analysis_id: UUID,
     status: str,
     progress: int,
@@ -44,32 +42,42 @@ def update_analysis_status(
     error_message: str | None = None,
     static_analysis: dict | None = None,
     completed: bool = False,
-) -> AnalysisResult:
-    analysis = AnalysisResult.objects.get(id=analysis_id)
-    analysis.status = status
-    analysis.progress = progress
-    analysis.current_step = step
-    if error_message is not None:
-        analysis.error_message = error_message
-    if static_analysis is not None:
-        analysis.static_analysis = static_analysis
-    if status == AnalysisStatusChoices.SCANNING and not analysis.started_at:
-        analysis.started_at = datetime.now(timezone.utc)
-    if completed:
-        analysis.completed_at = datetime.now(timezone.utc)
-    analysis.save()
-    return analysis
+) -> None:
+    async with async_session_factory() as db:
+        result = await db.execute(select(AnalysisResult).where(AnalysisResult.id == analysis_id))
+        analysis = result.scalar_one_or_none()
+        if not analysis:
+            return
+        analysis.status = status
+        analysis.progress = progress
+        analysis.current_step = step
+        if error_message is not None:
+            analysis.error_message = error_message
+        if static_analysis is not None:
+            analysis.static_analysis = static_analysis
+        if status == AnalysisStatus.SCANNING and not analysis.started_at:
+            analysis.started_at = datetime.now(timezone.utc)
+        if completed:
+            analysis.completed_at = datetime.now(timezone.utc)
+        await db.commit()
 
 
-@sync_to_async
-def save_agent_output(analysis_id: UUID, agent_name: str, output_data: dict, execution_time_ms: int) -> AgentOutput:
-    analysis = AnalysisResult.objects.get(id=analysis_id)
-    return AgentOutput.objects.create(
-        analysis_result=analysis,
-        agent_name=agent_name,
-        output_data=output_data,
-        execution_time_ms=execution_time_ms,
-    )
+async def save_agent_output(
+    analysis_id: UUID, agent_name: str, output_data: dict, execution_time_ms: int
+) -> None:
+    async with async_session_factory() as db:
+        output = AgentOutput(
+            analysis_result_id=analysis_id,
+            agent_name=agent_name,
+            output_data=output_data,
+            execution_time_ms=execution_time_ms,
+        )
+        db.add(output)
+        try:
+            await db.commit()
+        except Exception as e:
+            logger.warning(f"save_agent_output failed: {e}")
+            await db.rollback()
 
 
 class AnalysisOrchestrator:
@@ -87,11 +95,8 @@ class AnalysisOrchestrator:
     def __init__(self) -> None:
         self.static_runner = StaticAnalysisRunner()
 
-    def run_analysis(self, analysis_id: UUID, repo_path: Path) -> dict[str, Any]:
+    async def run_analysis(self, analysis_id: UUID, repo_path: Path) -> dict[str, Any]:
         """Runs the entire analysis flow in async context."""
-        return asyncio.run(self._run_analysis_async(analysis_id, repo_path))
-
-    async def _run_analysis_async(self, analysis_id: UUID, repo_path: Path) -> dict[str, Any]:
         analysis = await get_analysis_by_id(analysis_id)
         if not analysis:
             raise NotFoundError("Analysis", analysis_id)
@@ -99,12 +104,12 @@ class AnalysisOrchestrator:
         try:
             # Step 1: Static scan (filesystem, AST, security patterns)
             await update_analysis_status(
-                analysis_id, AnalysisStatusChoices.SCANNING, 12, "Scanning repository files"
+                analysis_id, AnalysisStatus.SCANNING, 12, "Scanning repository files"
             )
             static_analysis = await asyncio.to_thread(self.static_runner.run, repo_path)
             await update_analysis_status(
                 analysis_id,
-                AnalysisStatusChoices.STATIC_ANALYSIS,
+                AnalysisStatus.STATIC_ANALYSIS,
                 22,
                 "Static analysis complete",
                 static_analysis=static_analysis,
@@ -112,7 +117,7 @@ class AnalysisOrchestrator:
 
             # Step 2: Project overview agent
             await update_analysis_status(
-                analysis_id, AnalysisStatusChoices.RUNNING_AGENTS, 28, "Identifying project type"
+                analysis_id, AnalysisStatus.RUNNING_AGENTS, 28, "Identifying project type"
             )
             project_agent = ProjectAnalyzerAgent()
             project_result = await project_agent.run(static_analysis)
@@ -125,7 +130,7 @@ class AnalysisOrchestrator:
 
             # Step 3: Parallel specialist agents with per-agent progress updates
             await update_analysis_status(
-                analysis_id, AnalysisStatusChoices.RUNNING_AGENTS, 35, "Running AI analysis agents"
+                analysis_id, AnalysisStatus.RUNNING_AGENTS, 35, "Running AI analysis agents"
             )
             prior_outputs = {"project_analyzer": project_result["data"]}
             agent_outputs = await self._run_parallel_agents(
@@ -144,7 +149,7 @@ class AnalysisOrchestrator:
 
             # Step 4: Aggregate into final report
             await update_analysis_status(
-                analysis_id, AnalysisStatusChoices.AGGREGATING, 88, "Generating final report"
+                analysis_id, AnalysisStatus.AGGREGATING, 88, "Generating final report"
             )
             aggregator = ReportAggregatorAgent()
             report_result = await aggregator.run(static_analysis, all_outputs)
@@ -157,7 +162,7 @@ class AnalysisOrchestrator:
 
             await update_analysis_status(
                 analysis_id,
-                AnalysisStatusChoices.COMPLETED,
+                AnalysisStatus.COMPLETED,
                 100,
                 "Analysis complete",
                 completed=True,
@@ -173,7 +178,7 @@ class AnalysisOrchestrator:
             try:
                 await update_analysis_status(
                     analysis_id,
-                    AnalysisStatusChoices.FAILED,
+                    AnalysisStatus.FAILED,
                     0,
                     "Analysis failed",
                     error_message=str(exc),
@@ -191,7 +196,6 @@ class AnalysisOrchestrator:
         outputs: dict[str, dict] = {}
         lock = asyncio.Lock()
 
-        # Progress range for this phase: 35% → 85% spread across agents
         AGENT_START = 35
         AGENT_END = 85
 
@@ -217,7 +221,7 @@ class AnalysisOrchestrator:
                     try:
                         await update_analysis_status(
                             analysis_id,
-                            AnalysisStatusChoices.RUNNING_AGENTS,
+                            AnalysisStatus.RUNNING_AGENTS,
                             pct,
                             step_label,
                         )

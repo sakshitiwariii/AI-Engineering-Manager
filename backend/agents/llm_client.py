@@ -2,7 +2,7 @@ import json
 import logging
 from typing import Any, TypeVar
 
-from django.conf import settings
+from core.config import settings
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from tenacity import retry, stop_after_attempt, wait_exponential
