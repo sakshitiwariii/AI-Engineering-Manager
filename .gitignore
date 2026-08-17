@@ -10,8 +10,6 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
 parts/
 sdist/
 var/
@@ -25,7 +23,7 @@ ENV/
 env/
 .env
 
-# Django
+# Logs
 *.log
 local_settings.py
 db.sqlite3
@@ -35,6 +33,7 @@ node_modules/
 npm-debug.log
 yarn-error.log
 .next/
+out/
 
 # IDE
 .vscode/

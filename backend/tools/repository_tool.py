@@ -1,3 +1,4 @@
+import os
 import asyncio
 import logging
 import shutil
@@ -5,10 +6,16 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
-import git
-from core.config import settings
-from git.exc import GitCommandError
+os.environ["GIT_PYTHON_REFRESH"] = "quiet"
 
+try:
+    import git
+    from git.exc import GitCommandError
+except Exception:
+    git = None
+    GitCommandError = Exception
+
+from core.config import settings
 from api.exceptions import AppValidationError
 from utils.patterns import normalize_github_url, should_ignore_path
 
@@ -32,6 +39,11 @@ class RepositoryTool:
         clone_url = f"https://github.com/{repo_slug}.git"
 
         def _clone() -> None:
+            if git is None:
+                raise AppValidationError(
+                    "Git executable is not available on this server environment. "
+                    "Please upload the repository as a ZIP file instead."
+                )
             kwargs: dict = {"depth": 1}
             if branch:
                 kwargs["branch"] = branch

@@ -1,6 +1,10 @@
+import os
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# Silence GitPython executable warning/error in serverless environments (e.g. Vercel)
+os.environ["GIT_PYTHON_REFRESH"] = "quiet"
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
