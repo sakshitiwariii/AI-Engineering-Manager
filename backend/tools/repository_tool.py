@@ -1,3 +1,4 @@
+import io
 import os
 import asyncio
 import logging
@@ -5,6 +6,8 @@ import shutil
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
+
+import httpx
 
 os.environ["GIT_PYTHON_REFRESH"] = "quiet"
 
@@ -29,33 +32,89 @@ class RepositoryTool:
         self.repo_dir.mkdir(parents=True, exist_ok=True)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
 
-    async def clone_github(self, github_url: str, branch: str | None = None) -> Path:
+    async def clone_github(
+        self, github_url: str, branch: str | None = None, token: str | None = None
+    ) -> Path:
         repo_slug, url_branch = normalize_github_url(github_url)
         branch = branch or url_branch
         target = self.repo_dir / repo_slug.replace("/", "_")
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         target.mkdir(parents=True, exist_ok=True)
-        clone_url = f"https://github.com/{repo_slug}.git"
 
-        def _clone() -> None:
-            if git is None:
-                raise AppValidationError(
-                    "Git executable is not available on this server environment. "
-                    "Please upload the repository as a ZIP file instead."
+        git_available = shutil.which("git") is not None
+        if git_available and git is not None:
+            clone_url = f"https://github.com/{repo_slug}.git"
+
+            def _clone() -> None:
+                kwargs: dict = {"depth": 1}
+                if branch:
+                    kwargs["branch"] = branch
+                git.Repo.clone_from(clone_url, target, **kwargs)
+
+            try:
+                await asyncio.to_thread(_clone)
+                return target
+            except Exception as exc:
+                logger.warning(
+                    f"Git CLI clone failed ({exc}), falling back to direct GitHub archive download"
                 )
-            kwargs: dict = {"depth": 1}
-            if branch:
-                kwargs["branch"] = branch
-            git.Repo.clone_from(clone_url, target, **kwargs)
 
-        try:
-            await asyncio.to_thread(_clone)
-        except GitCommandError as exc:
-            logger.error("github_clone_failed", extra={"url": github_url, "error": str(exc)})
-            raise AppValidationError(f"Failed to clone repository: {exc}") from exc
-
+        # Fallback / Serverless Mode: Pure Python GitHub archive download & extract
+        await self._download_and_extract_github_zip(repo_slug, branch, target, token)
         return target
+
+    async def _download_and_extract_github_zip(
+        self, repo_slug: str, branch: str | None, target_dir: Path, token: str | None = None
+    ) -> None:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "AIEngineeringManager/1.0",
+        }
+        if token and token.strip():
+            headers["Authorization"] = f"Bearer {token.strip()}"
+
+        urls_to_try = []
+        if branch:
+            urls_to_try.append(f"https://api.github.com/repos/{repo_slug}/zipball/{branch}")
+            urls_to_try.append(f"https://github.com/{repo_slug}/archive/refs/heads/{branch}.zip")
+        urls_to_try.append(f"https://api.github.com/repos/{repo_slug}/zipball")
+        urls_to_try.append(f"https://github.com/{repo_slug}/archive/HEAD.zip")
+
+        last_error = None
+        async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+            for url in urls_to_try:
+                try:
+                    resp = await client.get(url, headers=headers)
+                    if resp.status_code == 200:
+                        with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                            root_prefix = None
+                            for member in zf.namelist():
+                                parts = member.split("/", 1)
+                                if len(parts) > 1 and parts[1]:
+                                    if root_prefix is None:
+                                        root_prefix = parts[0] + "/"
+                                    rel_path = member[len(root_prefix) :]
+                                    if not rel_path or should_ignore_path(Path(rel_path)):
+                                        continue
+                                    dest = target_dir / rel_path
+                                    if member.endswith("/"):
+                                        dest.mkdir(parents=True, exist_ok=True)
+                                    else:
+                                        dest.parent.mkdir(parents=True, exist_ok=True)
+                                        with dest.open("wb") as out_f:
+                                            out_f.write(zf.read(member))
+                        return
+                    else:
+                        last_error = f"HTTP {resp.status_code}"
+                except Exception as e:
+                    last_error = str(e)
+                    continue
+
+        raise AppValidationError(
+            f"Failed to download repository '{repo_slug}' from GitHub ({last_error}). "
+            "If this is a private repository, please check your permissions or personal access token."
+        )
 
     async def extract_zip(self, zip_path: Path, destination_name: str) -> Path:
         target = self.repo_dir / destination_name
@@ -69,68 +128,24 @@ class RepositoryTool:
                     if member.is_dir():
                         continue
 
-                    normalized = PurePosixPath(member.filename)
-                    if normalized.is_absolute() or ".." in normalized.parts:
-                        raise AppValidationError("ZIP archive contains unsafe paths")
+                    raw_path = PurePosixPath(member.filename)
+                    # Skip root folder if archive wraps files
+                    if len(raw_path.parts) > 1:
+                        rel = Path(*raw_path.parts[1:])
+                    else:
+                        rel = Path(*raw_path.parts)
 
-                    target_resolved = target.resolve()
-                    destination = (target / normalized).resolve()
-                    try:
-                        destination.relative_to(target_resolved)
-                    except ValueError:
-                        raise AppValidationError("ZIP archive contains unsafe paths")
+                    if should_ignore_path(rel):
+                        continue
 
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(member, "r") as source, destination.open("wb") as output:
-                        shutil.copyfileobj(source, output)
+                    # Prevent Zip Slip directory traversal vulnerability
+                    resolved = (target / rel).resolve()
+                    if not resolved.is_relative_to(target.resolve()):
+                        raise AppValidationError(f"Invalid path in ZIP: {member.filename}")
+
+                    resolved.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(member) as src, resolved.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
 
         await asyncio.to_thread(_extract)
-
-        children = [p for p in target.iterdir() if not p.name.startswith("__MACOSX")]
-        if len(children) == 1 and children[0].is_dir():
-            return children[0]
         return target
-
-    def list_files(self, root: Path) -> list[Path]:
-        files: list[Path] = []
-        for path in root.rglob("*"):
-            if path.is_file() and not should_ignore_path(path.relative_to(root)):
-                files.append(path)
-        return files
-
-    def read_file(self, path: Path, max_bytes: int = 500_000) -> str | None:
-        if not path.exists() or not path.is_file():
-            return None
-        if path.stat().st_size > max_bytes:
-            return None
-        try:
-            return path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            return None
-
-    def read_directory_tree(self, root: Path, max_depth: int = 4) -> dict:
-        def walk(current: Path, depth: int) -> dict:
-            if depth > max_depth:
-                return {"name": current.name, "type": "directory", "truncated": True}
-            node: dict = {"name": current.name, "type": "directory", "children": []}
-            try:
-                entries = sorted(current.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-            except PermissionError:
-                return node
-            for entry in entries:
-                if should_ignore_path(entry.relative_to(root)):
-                    continue
-                if entry.is_dir():
-                    node["children"].append(walk(entry, depth + 1))
-                else:
-                    node["children"].append({"name": entry.name, "type": "file"})
-            return node
-
-        return walk(root, 0)
-
-    def get_repo_name_from_url(self, github_url: str) -> str:
-        parsed = urlparse(github_url)
-        parts = [p for p in parsed.path.split("/") if p]
-        if len(parts) >= 2:
-            return f"{parts[-2]}_{parts[-1]}"
-        return parts[-1] if parts else "repository"
