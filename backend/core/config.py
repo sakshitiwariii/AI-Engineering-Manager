@@ -20,7 +20,13 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://postgres:Ayushi@localhost:5432/ai_engineering_manager"
 
     # CORS
-    CORS_ORIGINS: Union[List[str], str] = ["http://localhost:3000"]
+    CORS_ORIGINS: Union[List[str], str] = [
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://localhost:3002",
+        "https://ai-engineering-manager-l2g7-r257q0nbr-sakshitiwariiis-projects.vercel.app",
+        "https://ai-engineering-manager-eosin.vercel.app",
+    ]
 
     # Storage
     UPLOAD_DIR: str = (
