@@ -84,10 +84,18 @@ class Settings(BaseSettings):
         elif url.startswith("postgresql://"):
             url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
         
-        # AsyncPG requires ssl=require instead of sslmode=require
-        if "sslmode=require" in url:
-            url = url.replace("sslmode=require", "ssl=require")
+        # Remove query parameters like sslmode/channel_binding from URI so asyncpg doesn't error
+        if "?" in url:
+            base_url, _ = url.split("?", 1)
+            return base_url
         return url
+
+    @property
+    def db_connect_args(self) -> dict:
+        url = self.DATABASE_URL
+        if "sslmode=require" in url or "ssl=require" in url or "neon.tech" in url:
+            return {"ssl": "require"}
+        return {}
 
 
 settings = Settings()

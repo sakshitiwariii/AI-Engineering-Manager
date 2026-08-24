@@ -10,6 +10,7 @@ engine = create_async_engine(
     echo=settings.DEBUG,
     future=True,
     poolclass=NullPool,
+    connect_args=settings.db_connect_args,
 )
 
 async_session_factory = async_sessionmaker(
