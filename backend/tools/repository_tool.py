@@ -149,3 +149,47 @@ class RepositoryTool:
 
         await asyncio.to_thread(_extract)
         return target
+
+    def read_directory_tree(self, root: Path, max_depth: int = 4) -> str:
+        lines: list[str] = []
+
+        def _walk(current: Path, prefix: str = "", depth: int = 0) -> None:
+            if depth > max_depth:
+                return
+            try:
+                entries = sorted(list(current.iterdir()), key=lambda p: (p.is_file(), p.name.lower()))
+            except OSError:
+                return
+
+            valid_entries = []
+            for entry in entries:
+                try:
+                    rel = entry.relative_to(root)
+                    if should_ignore_path(rel):
+                        continue
+                    valid_entries.append(entry)
+                except ValueError:
+                    continue
+
+            for i, entry in enumerate(valid_entries[:30]):
+                is_last = i == (len(valid_entries) - 1)
+                connector = "└── " if is_last else "├── "
+                lines.append(f"{prefix}{connector}{entry.name}")
+                if entry.is_dir():
+                    next_prefix = prefix + ("    " if is_last else "│   ")
+                    _walk(entry, next_prefix, depth + 1)
+
+            if len(valid_entries) > 30:
+                lines.append(f"{prefix}... ({len(valid_entries) - 30} more items)")
+
+        _walk(root)
+        return "\n".join(lines)
+
+    def read_file(self, path: Path, max_bytes: int = 8000) -> str:
+        try:
+            with open(path, "rb") as f:
+                data = f.read(max_bytes)
+            return data.decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+
