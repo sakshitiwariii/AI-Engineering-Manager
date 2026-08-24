@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
+import bcrypt
 import jwt
 from passlib.context import CryptContext
 
@@ -14,16 +15,24 @@ pwd_context = CryptContext(
 )
 
 
+def get_password_hash(password: str) -> str:
+    # Explicitly encode and limit to 72 bytes to satisfy bcrypt requirement
+    pwd_bytes = password.encode("utf-8")[:72]
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(pwd_bytes, salt).decode("utf-8")
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
+        if hashed_password.startswith(("$2b$", "$2a$", "$2y$")):
+            return bcrypt.checkpw(
+                plain_password.encode("utf-8")[:72],
+                hashed_password.encode("utf-8"),
+            )
         return pwd_context.verify(plain_password, hashed_password)
     except Exception as e:
         logger.warning(f"Password verification error: {e}")
         return False
-
-
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
 
 
 def create_access_token(subject: Union[str, Any], expires_delta: Optional[timedelta] = None) -> str:
